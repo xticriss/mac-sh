@@ -1,0 +1,693 @@
+diff --git a/include/bodyprog/bodyprog.h b/include/bodyprog/bodyprog.h
+index 841e92e..2824ff2 100644
+--- a/include/bodyprog/bodyprog.h
++++ b/include/bodyprog/bodyprog.h
+@@ -2037,8 +2037,6 @@ void SysWork_SavegameReadPlayer(void);
+ /** @brief Handles a warm game reboot. */
+ void Game_WarmBoot(void);
+ 
+-s32 func_800382B0(s32 arg0);
+-
+ /** @brief Computes the distance between two positions.
+  *
+  * @param from First position (Q19.12).
+diff --git a/include/bodyprog/player.h b/include/bodyprog/player.h
+index 071c560..ddd1184 100644
+--- a/include/bodyprog/player.h
++++ b/include/bodyprog/player.h
+@@ -620,7 +620,6 @@ void Player_UpperBodyUpdate(s_SubCharacter* player, s_PlayerExtra* extra);
+ /** @brief Updates animations and status related to player attacks.
+  * Returns `true` if animations where succefully finished and if performing a multitap attack.
+  */
+-bool Player_CombatAnimUpdate(void);
+ 
+ /** @brief Main animation and state handler for the player's upper body.
+  * Returns `true` if combat animations where completed or if the player's health is >60%.
+diff --git a/pc_port/CMakeLists.txt b/pc_port/CMakeLists.txt
+index fa6bef7..9fff560 100644
+--- a/pc_port/CMakeLists.txt
++++ b/pc_port/CMakeLists.txt
+@@ -307,6 +307,15 @@ else()
+         -Wno-incompatible-pointer-types
+         -Wno-discarded-qualifiers
+         -Wno-builtin-declaration-mismatch
++        # The decomp relies on K&R-era implicit declarations that GCC/MinGW
++        # (the author's toolchain) tolerates as warnings. Clang 16+ makes these
++        # hard errors by default; downgrade to match GCC so the same sources
++        # that build on Windows also build here.
++        -Wno-implicit-function-declaration
++        -Wno-implicit-int
++        -Wno-int-conversion
++        -Wno-return-type
++        -Wno-return-mismatch
+     )
+ endif()
+ 
+diff --git a/pc_port/config.cfg b/pc_port/config.cfg
+index a8c6aac..4f49d17 100644
+--- a/pc_port/config.cfg
++++ b/pc_port/config.cfg
+@@ -24,7 +24,7 @@ fps_cap = 30
+ #   1 = render all objects (recommended, default) ??? prevents fences/trees and
+ #       other geometry from popping in and out as the camera turns.
+ #   0 = original PSX culling behavior (objects culled by view angle/position).
+-disable_culling = 1
++disable_culling = 0
+ 
+ # Preload all IPD chunks at map init (0 = PSX streaming, 1 = load all at once)
+ # The PSX streams 2-4 chunks from CD as the player moves. On PC, we can load
+@@ -61,7 +61,7 @@ psx_dither = 1
+ #   2 = Stretch    ??? anamorphic stretch of 4:3 content to fill 16:9 (chars
+ #                    appear ~33% wider; included for compatibility, not
+ #                    recommended).
+-widescreen_mode = 1
++widescreen_mode = 0
+ 
+ # Pillarbox 2D screens (menus, save/load, the Harry-running load screen) with
+ # 4:3 black bars instead of stretching the 4:3 art to fill a widescreen window.
+diff --git a/pc_port/src/main_pc.c b/pc_port/src/main_pc.c
+index 06409fa..d519939 100644
+--- a/pc_port/src/main_pc.c
++++ b/pc_port/src/main_pc.c
+@@ -10,6 +10,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <dirent.h>
++#include <unistd.h>
+ 
+ #define SDL_MAIN_HANDLED
+ #include <SDL.h>
+@@ -309,6 +310,23 @@ int main(int argc, char* argv[])
+     PrintBanner();
+     ParseArgs(argc, argv);
+ 
++    /* When launched as a macOS .app bundle, the working directory is "/", so
++     * relative paths (./gamedata, config.cfg) don't resolve. If no -data was
++     * passed and ./gamedata is absent, switch to SDL_GetBasePath() — which for
++     * an app bundle is the Contents/Resources directory. */
++    {
++        DIR* gd = opendir(g_GameDataPath);
++        if (gd) {
++            closedir(gd);
++        } else {
++            char* base = SDL_GetBasePath();
++            if (base) {
++                (void)chdir(base);
++                SDL_free(base);
++            }
++        }
++    }
++
+     /* Load config file */
+     PcConfig_Load("config.cfg");
+ 
+@@ -356,26 +374,35 @@ int main(int argc, char* argv[])
+     {
+         int show = g_PcConfig.showConsole;
+         if (show == 1 || show == 3) {
++#if defined(_WIN32)
+             /* GUI-subsystem app: no console exists at launch, so create one for
+              * external mode and point stdout/stderr at it. */
+             extern __declspec(dllimport) int __stdcall AllocConsole(void);
+             AllocConsole();
+             freopen("CONOUT$", "w", stdout);
+             freopen("CONOUT$", "w", stderr);
++#endif
++            /* On non-Windows, a terminal-launched process already owns valid
++             * stdout/stderr; nothing to allocate. */
+             g_ShDebugEchoStdout = 1;
+             setvbuf(stdout, NULL, _IONBF, 0);
+             setvbuf(stderr, NULL, _IONBF, 0);
+         } else {
+-            /* No console in a GUI-subsystem app — just route stdout/stderr to
+-             * the log file (or NUL) so stray printf doesn't hit an invalid handle. */
++            /* No console window — route stdout/stderr to the log file (or the
++             * null device) so stray printf doesn't hit an invalid handle. */
+             if (g_PcConfig.enableDebugLog) {
+                 freopen("SilentHill.log", "a", stdout);
+                 freopen("SilentHill.log", "a", stderr);
+                 setvbuf(stdout, NULL, _IONBF, 0);
+                 setvbuf(stderr, NULL, _IONBF, 0);
+             } else {
++#if defined(_WIN32)
+                 freopen("NUL", "w", stdout);
+                 freopen("NUL", "w", stderr);
++#else
++                freopen("/dev/null", "w", stdout);
++                freopen("/dev/null", "w", stderr);
++#endif
+             }
+         }
+         /* Always capture log lines into the overlay ring buffer so the in-game
+diff --git a/pc_port/src/pc_console_cmd.c b/pc_port/src/pc_console_cmd.c
+index b820e67..817ffdc 100644
+--- a/pc_port/src/pc_console_cmd.c
++++ b/pc_port/src/pc_console_cmd.c
+@@ -17,6 +17,9 @@
+ #include "game.h"
+ #include "bodyprog/bodyprog.h"
+ #include "bodyprog/items.h"
++#include "bodyprog/item_screens.h"
++#include "bodyprog/game_boot/game_boot.h"
++#include "bodyprog/events/player_pos_update.h"
+ #include "bodyprog/screen/screen_fade.h"
+ #include "sh_log.h"
+ #include "map_registry.h"
+diff --git a/pc_port/src/pc_crash.c b/pc_port/src/pc_crash.c
+index 7c25944..39383dd 100644
+--- a/pc_port/src/pc_crash.c
++++ b/pc_port/src/pc_crash.c
+@@ -8,10 +8,45 @@
+  * Isolated in its own TU: windows.h defines `byte`, which conflicts with
+  * the decomp's typedef in include/decomp/types.h. */
+ #include <stdio.h>
+-#include <windows.h>
+ 
+ extern FILE* g_ShDebugLog;
+ 
++#if !defined(_WIN32)
++
++/* POSIX equivalent: on a fatal signal, log the signal + faulting address and
++ * flush the buffered SH_DBG log before the default handler tears us down. */
++#include <signal.h>
++#include <stdlib.h>
++
++static void Sh_PosixCrashHandler(int sig, siginfo_t* info, void* ctx)
++{
++    (void)ctx;
++    if (g_ShDebugLog) {
++        fprintf(g_ShDebugLog, "[CRASH] signal=%d at %p\n",
++                sig, info ? info->si_addr : NULL);
++        fflush(g_ShDebugLog);
++    }
++    signal(sig, SIG_DFL);
++    raise(sig);
++}
++
++void Sh_InstallCrashFilter(void)
++{
++    struct sigaction sa;
++    sa.sa_sigaction = Sh_PosixCrashHandler;
++    sa.sa_flags = SA_SIGINFO;
++    sigemptyset(&sa.sa_mask);
++    sigaction(SIGSEGV, &sa, NULL);
++    sigaction(SIGBUS,  &sa, NULL);
++    sigaction(SIGILL,  &sa, NULL);
++    sigaction(SIGFPE,  &sa, NULL);
++    sigaction(SIGABRT, &sa, NULL);
++}
++
++#else
++
++#include <windows.h>
++
+ static LONG WINAPI Sh_CrashFilter(EXCEPTION_POINTERS* ep)
+ {
+     EXCEPTION_RECORD* rec = ep->ExceptionRecord;
+@@ -44,3 +79,5 @@ void Sh_InstallCrashFilter(void)
+ {
+     SetUnhandledExceptionFilter(Sh_CrashFilter);
+ }
++
++#endif /* !_WIN32 */
+diff --git a/src/bodyprog/3d_audio.c b/src/bodyprog/3d_audio.c
+index 02eeecb..cfc7143 100644
+--- a/src/bodyprog/3d_audio.c
++++ b/src/bodyprog/3d_audio.c
+@@ -143,6 +143,8 @@ s32 func_8005D9B8(VECTOR3* pos, q23_8 vol) // 0x8005D9B8
+     return var_v0;
+ }
+ 
++void func_8005DC3C(e_SfxId sfxId, const VECTOR3* pos, q23_8 vol, s32 soundType, s32 pitch);
++
+ void func_8005DC1C(e_SfxId sfxId, const VECTOR3* pos, q23_8 vol, s32 soundType)
+ {
+     func_8005DC3C(sfxId, pos, vol, soundType, 0);
+diff --git a/src/bodyprog/events/events_main.c b/src/bodyprog/events/events_main.c
+index 0bbc76c..b262f7b 100644
+--- a/src/bodyprog/events/events_main.c
++++ b/src/bodyprog/events/events_main.c
+@@ -11,6 +11,17 @@
+ #include "bodyprog/math/math.h"
+ #include "sh_log.h"
+ 
++static void Event_ItemTriggersClear() // 0x80037388
++{
++    s32 i;
++
++    for (i = 0; i < 5; i++)
++    {
++        g_ItemTriggerItemIds[i] = NO_VALUE;
++        g_ItemTriggerEvents[i]  = NULL;
++    }
++}
++
+ void Event_Update(bool disableButtonEvents) // 0x800373CC
+ {
+     s_MapPoint2d* mapPoint;
+@@ -21,17 +32,6 @@ void Event_Update(bool disableButtonEvents) // 0x800373CC
+     q19_12        pointRadiusZ;
+     s32           i;
+ 
+-    void Event_ItemTriggersClear() // 0x80037388
+-    {
+-        s32 i;
+-
+-        for (i = 0; i < 5; i++)
+-        {
+-            g_ItemTriggerItemIds[i] = NO_VALUE;
+-            g_ItemTriggerEvents[i]  = NULL;
+-        }
+-    }
+-
+     // `lastUsedItem` is set by `Inventory_ItemUse` when player uses an item that matches one of the item trigger events.
+     // If it's set, find its index in `g_ItemTriggerItemIds` and use that to get the corresponding `s_EventData` from `g_ItemTriggerEvents`.
+     // After processing, the field is cleared and item trigger IDs are reset.
+diff --git a/src/bodyprog/events/npc_main.c b/src/bodyprog/events/npc_main.c
+index 12c9653..a0bc488 100644
+--- a/src/bodyprog/events/npc_main.c
++++ b/src/bodyprog/events/npc_main.c
+@@ -329,16 +329,54 @@ void Game_NpcRoomInitSpawn(bool cond) // 0x80037F24
+ #endif
+ }
+ 
+-void Game_NpcUpdate(void) // 0x80038354
++typedef struct
++{
++    s8      bitIdx_0;
++    u8      unk_1[3];
++    s32     field_4;
++    VECTOR3 field_8;
++} s_func_800382EC_0;
++
++// Hoisted from GCC nested functions: clang has no nested-function extension,
++// so the captured locals (field_0, field_40) are passed explicitly.
++static s32 func_800382B0(s_func_800382EC_0* field_0, s32 arg0)
++{
++    s32 i;
++
++    for (i = 0; i < 2; i++)
++    {
++        if (arg0 == field_0[i].bitIdx_0)
++        {
++            return i;
++        }
++    }
++
++    return NO_VALUE;
++}
++
++static s32 func_800382EC(s_func_800382EC_0* field_0, u32* field_40)
+ {
+-    typedef struct
++    s32 i;
++
++    for (i = 0; i < 2; i++)
+     {
+-        s8      bitIdx_0;
+-        u8      unk_1[3];
+-        s32     field_4;
+-        VECTOR3 field_8;
+-    } s_func_800382EC_0;
++        if (field_0[i].bitIdx_0 == NO_VALUE)
++        {
++            break;
++        }
+ 
++        if ((*field_40 & (1 << field_0[i].bitIdx_0)) == 0)
++        {
++            *field_40 |= (1 << field_0[i].bitIdx_0);
++            return i;
++        }
++    }
++
++    return NO_VALUE;
++}
++
++void Game_NpcUpdate(void) // 0x80038354
++{
+     s_func_800382EC_0  field_0[3];
+     u32                field_40;
+     s32                posZShift6;
+@@ -367,43 +405,6 @@ void Game_NpcUpdate(void) // 0x80038354
+     s_SubCharacter*    npc;
+     s_func_800382EC_0* temp_s0_3;
+ 
+-    // GCC extension funcs.
+-    s32 func_800382B0(s32 arg0)
+-    {
+-        s32 i;
+-
+-        for (i = 0; i < 2; i++)
+-        {
+-            if (arg0 == field_0[i].bitIdx_0)
+-            {
+-                return i;
+-            }
+-        }
+-
+-        return NO_VALUE;
+-    }
+-
+-    s32 func_800382EC()
+-    {
+-        s32 i;
+-
+-        for (i = 0; i < 2; i++)
+-        {
+-            if (field_0[i].bitIdx_0 == NO_VALUE)
+-            {
+-                break;
+-            }
+-
+-            if ((field_40 & (1 << field_0[i].bitIdx_0)) == 0)
+-            {
+-                field_40 |= (1 << field_0[i].bitIdx_0);
+-                return i;
+-            }
+-        }
+-
+-        return NO_VALUE;
+-    }
+-
+     posXShift6 = Q12_TO_Q6(g_SysWork.playerWork.player.position.vx);
+     posZShift6 = Q12_TO_Q6(g_SysWork.playerWork.player.position.vz);
+ 
+@@ -738,7 +739,7 @@ void Game_NpcUpdate(void) // 0x80038354
+         }
+         else
+         {
+-            var_v0_4 = func_800382B0(temp_s0_2);
++            var_v0_4 = func_800382B0(field_0, temp_s0_2);
+         }
+ 
+         if (var_v0_4 >= 0)
+@@ -757,7 +758,7 @@ void Game_NpcUpdate(void) // 0x80038354
+         temp_s1 = D_800BCDA8[l].field_1;
+         if (temp_s1 == NO_VALUE)
+         {
+-            temp_v0_4 = func_800382EC();
++            temp_v0_4 = func_800382EC(field_0, &field_40);
+             if (temp_v0_4 != temp_s1)
+             {
+                 var_v0_5 = field_0[temp_v0_4].bitIdx_0;
+diff --git a/src/bodyprog/events/title.c b/src/bodyprog/events/title.c
+index d1ecade..403d1da 100644
+--- a/src/bodyprog/events/title.c
++++ b/src/bodyprog/events/title.c
+@@ -27,6 +27,8 @@ static void MainMenu_MainTextDraw(void);
+ static void MainMenu_DifficultyTextDraw(s32 idx);
+ static void MainMenu_BackgroundDraw(void);
+ static void func_8003BCF4(void);
++void func_8003B560(void);
++void MainMenu_FogUpdate(void);
+ #endif
+ #include "main/rng.h"
+ #include "screens/stream/stream.h"
+diff --git a/src/bodyprog/gfx/bodyprog_80040B74.c b/src/bodyprog/gfx/bodyprog_80040B74.c
+index c928c88..f432323 100644
+--- a/src/bodyprog/gfx/bodyprog_80040B74.c
++++ b/src/bodyprog/gfx/bodyprog_80040B74.c
+@@ -28,6 +28,8 @@
+ // CHARACTERS
+ // ========================================
+ 
++void IpdHeader_FixOffsets(s_IpdHeader* ipdHdr, s_LmHeader** lmHdrs, s32 lmHdrCount, s_ActiveChunkTextures* fullPageActiveTexs, s_ActiveChunkTextures* halfPageActiveTexs, e_FsFile fileIdx);
++
+ bool Chara_ModelLoadedCheck(e_CharaId charaId) // 0x80040B74
+ {
+     s32 i;
+diff --git a/src/bodyprog/gfx/bodyprog_80055028.c b/src/bodyprog/gfx/bodyprog_80055028.c
+index 41e56b1..397101f 100644
+--- a/src/bodyprog/gfx/bodyprog_80055028.c
++++ b/src/bodyprog/gfx/bodyprog_80055028.c
+@@ -90,6 +90,8 @@ static s32 s_pcMeshPolyTotal, s_pcMeshPolyCulled, s_pcMeshNegDet, s_pcMeshReport
+ 
+ extern s_WorldEnvWork g_WorldEnvWork;
+ 
++void func_80057228(MATRIX* mat, s32 alpha, SVECTOR* arg2, VECTOR3* arg3);
++
+ void WorldEnv_Init(void) // 0x80055028
+ {
+     func_80040BAC();
+diff --git a/src/bodyprog/items/item_screens_3.c b/src/bodyprog/items/item_screens_3.c
+index d536bad..cd1b2f0 100644
+--- a/src/bodyprog/items/item_screens_3.c
++++ b/src/bodyprog/items/item_screens_3.c
+@@ -1200,6 +1200,7 @@ void Gfx_ItemScreens_DrawInit(u32* selectedItemId) // 0x8004F764
+         }
+ 
+         Gfx_Inventory_ItemDescriptionDraw(selectedItemId);
++        void Gfx_Inventory_2dBackgroundDraw(s32* arg0);
+         Gfx_Inventory_2dBackgroundDraw(selectedItemId);
+     }
+     else
+diff --git a/src/bodyprog/player_control.c b/src/bodyprog/player_control.c
+index c70f436..c4fb27b 100644
+--- a/src/bodyprog/player_control.c
++++ b/src/bodyprog/player_control.c
+@@ -92,6 +92,8 @@ VECTOR3    D_800C4610;
+ 
+ #define playerProps g_SysWork.playerWork.player.properties.player
+ 
++void func_8007C0D8(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINATE2* coords);
++
+ q19_12 Player_VariableAnimDurationGet(s_Model* model) // 0x800706E4
+ {
+     q19_12 duration;
+@@ -3248,73 +3250,16 @@ void Player_UpperBodyUpdate(s_SubCharacter* player, s_PlayerExtra* extra) // 0x8
+ #define SH_AIM_KF_REACHED_P(kf) (player->model.anim.keyframeIdx == (kf))
+ #endif
+ 
+-bool Player_UpperBodyMainUpdate(s_SubCharacter* player, s_PlayerExtra* extra) // 0x80075504
+-{
+-    s32        enemyAttackedIdx;
+-    s16        sp20;
+-    s16        sp22;
+-    s32        currentAmmoVar;
+-    s32        totalAmmoVar;
+-    s32        temp_s1_2;
+-    s16        temp_v0_3;
+-    s16        temp_v1_3;
+-    s32        i;
+-    s16        var_s0;
+-    s32        playerTurn;
+-    static s32 D_800C44D0;
+-    static s32 D_800C44D4;
++// Hoisted from a GCC nested function (clang lacks the extension). The two
++// statics and enemyAttackedIdx were function-locals of Player_UpperBodyMainUpdate;
++// statics move to file scope (same storage), enemyAttackedIdx is shared via pointer.
++static s32 D_800C44D0;
++static s32 D_800C44D4;
++static int s_pcMtClickQueue = 0; // multi-tap click queue, shared by parent + hoisted combat update
+ 
+-#ifdef SH_PC_PORT
+-    /* Multi-tap click queue + post-swing release latch.
+-     *
+-     * Click queue: counts NEW action-button presses (rising edge via joy.c's
+-     * clickedBtnFlags) so a fast double-tap (both presses before the slash anim
+-     * even starts) doesn't lose the second press. Slash-start consumes one
+-     * queued click; the multi-tap window mid-swing consumes another.
+-     *
+-     * Release latch: PSX's shift register IsHoldAttack refills as long as
+-     * the user holds the action button, which lets the fire gate dispatch
+-     * a "phantom" follow-up swing after a real mash if the user holds C
+-     * slightly past the swing end. Latch a "needs release" flag on every
+-     * melee swing's pcAttackDone (see line ~3760), require it cleared
+-     * (action button physically lifted) before the next melee dispatch.
+-     * Intentional mashing still works — each release+press cycle re-arms.
+-     *
+-     * Click-queue gates:
+-     *   - Only count when a melee weapon is equipped (multi-tap is melee-only;
+-     *     handgun has its own continuous-fire gate, not this queue).
+-     *   - Drop the click when running — clicks while running shouldn't queue
+-     *     up and dispense as extra swings the moment the player stops sprinting.
+-     *   - Clear stale queue whenever no melee weapon is equipped, so a
+-     *     previously-buffered click can't carry across weapon swaps. */
+-    static int s_pcMtClickQueue = 0;
+-    {
+-        s8 wa = g_SysWork.playerCombat.weaponAttack;
+-        bool meleeReady = (wa != (s8)NO_VALUE) &&
+-                          (wa < WEAPON_ATTACK(EquippedWeaponId_Handgun, AttackInputType_Tap));
+-        u16 actionMask = g_GameWorkPtr->config.controllerConfig.action;
+-
+-        /* Fresh rising edge re-arms melee dispatch (clears the post-swing
+-         * "needs release" latch). See latch comment near declaration. */
+-        if (g_Controller0->clickedBtnFlags & actionMask) {
+-            s_pcMeleeNeedsRelease = false;
+-        }
+-
+-        /* Actively clear the queue when conditions don't allow multi-tap.
+-         * Suppressing increments isn't enough — a click pressed BEFORE the
+-         * user starts sprinting would already be queued, then dispense the
+-         * moment sprint ends. Same for weapon swaps. Clearing each frame
+-         * the gate fails guarantees no stale clicks survive a state change. */
+-        if (!meleeReady || g_Player_IsRunning) {
+-            s_pcMtClickQueue = 0;
+-        } else if (g_Controller0->clickedBtnFlags & actionMask) {
+-            if (s_pcMtClickQueue < 8) s_pcMtClickQueue++;
+-        }
+-    }
+-#endif
+-
+-    bool Player_CombatAnimUpdate(void) // 0x80074350
++static bool Player_CombatAnimUpdate(s_SubCharacter* player, s_PlayerExtra* extra, s32* p_enemyAttackedIdx) // 0x80074350
+     {
++#define enemyAttackedIdx (*p_enemyAttackedIdx)
+         s16 ssp20;
+         s16 temp_a1;
+         s32 keyframeIdx0;
+@@ -4081,8 +4026,72 @@ bool Player_UpperBodyMainUpdate(s_SubCharacter* player, s_PlayerExtra* extra) //
+         }
+ 
+         return false;
++#undef enemyAttackedIdx
+     }
+ 
++bool Player_UpperBodyMainUpdate(s_SubCharacter* player, s_PlayerExtra* extra) // 0x80075504
++{
++    s32        enemyAttackedIdx;
++    s16        sp20;
++    s16        sp22;
++    s32        currentAmmoVar;
++    s32        totalAmmoVar;
++    s32        temp_s1_2;
++    s16        temp_v0_3;
++    s16        temp_v1_3;
++    s32        i;
++    s16        var_s0;
++    s32        playerTurn;
++
++#ifdef SH_PC_PORT
++    /* Multi-tap click queue + post-swing release latch.
++     *
++     * Click queue: counts NEW action-button presses (rising edge via joy.c's
++     * clickedBtnFlags) so a fast double-tap (both presses before the slash anim
++     * even starts) doesn't lose the second press. Slash-start consumes one
++     * queued click; the multi-tap window mid-swing consumes another.
++     *
++     * Release latch: PSX's shift register IsHoldAttack refills as long as
++     * the user holds the action button, which lets the fire gate dispatch
++     * a "phantom" follow-up swing after a real mash if the user holds C
++     * slightly past the swing end. Latch a "needs release" flag on every
++     * melee swing's pcAttackDone (see line ~3760), require it cleared
++     * (action button physically lifted) before the next melee dispatch.
++     * Intentional mashing still works — each release+press cycle re-arms.
++     *
++     * Click-queue gates:
++     *   - Only count when a melee weapon is equipped (multi-tap is melee-only;
++     *     handgun has its own continuous-fire gate, not this queue).
++     *   - Drop the click when running — clicks while running shouldn't queue
++     *     up and dispense as extra swings the moment the player stops sprinting.
++     *   - Clear stale queue whenever no melee weapon is equipped, so a
++     *     previously-buffered click can't carry across weapon swaps. */
++    {
++        s8 wa = g_SysWork.playerCombat.weaponAttack;
++        bool meleeReady = (wa != (s8)NO_VALUE) &&
++                          (wa < WEAPON_ATTACK(EquippedWeaponId_Handgun, AttackInputType_Tap));
++        u16 actionMask = g_GameWorkPtr->config.controllerConfig.action;
++
++        /* Fresh rising edge re-arms melee dispatch (clears the post-swing
++         * "needs release" latch). See latch comment near declaration. */
++        if (g_Controller0->clickedBtnFlags & actionMask) {
++            s_pcMeleeNeedsRelease = false;
++        }
++
++        /* Actively clear the queue when conditions don't allow multi-tap.
++         * Suppressing increments isn't enough — a click pressed BEFORE the
++         * user starts sprinting would already be queued, then dispense the
++         * moment sprint ends. Same for weapon swaps. Clearing each frame
++         * the gate fails guarantees no stale clicks survive a state change. */
++        if (!meleeReady || g_Player_IsRunning) {
++            s_pcMtClickQueue = 0;
++        } else if (g_Controller0->clickedBtnFlags & actionMask) {
++            if (s_pcMtClickQueue < 8) s_pcMtClickQueue++;
++        }
++    }
++#endif
++
++
+     enemyAttackedIdx = NO_VALUE;
+ 
+     if (g_SysWork.playerWork.extra.upperBodyState != PlayerUpperBodyState_AimTargetLock && g_SysWork.playerWork.extra.upperBodyState != PlayerUpperBodyState_Attack)
+@@ -4981,7 +4990,7 @@ bool Player_UpperBodyMainUpdate(s_SubCharacter* player, s_PlayerExtra* extra) //
+             break;
+ 
+         case PlayerUpperBodyState_Attack:
+-            if (Player_CombatAnimUpdate())
++            if (Player_CombatAnimUpdate(player, extra, &enemyAttackedIdx))
+             {
+                 return true;
+             }
+diff --git a/src/bodyprog/screen/cutscene_border.c b/src/bodyprog/screen/cutscene_border.c
+index 8307fcc..ebf1f58 100644
+--- a/src/bodyprog/screen/cutscene_border.c
++++ b/src/bodyprog/screen/cutscene_border.c
+@@ -139,39 +139,40 @@ static q19_12 g_BlackBorderShade = Q12(0.0f);
+ // CUTSCENE BORDERS
+ // ========================================
+ 
+-void Screen_CutsceneCameraStateUpdate(void) // 0x80032904
++// Hoisted from a GCC nested function (unsupported by clang); captures nothing.
++static void Screen_BlackBorderDraw(POLY_G4* poly, s32 color)
+ {
+-    void Screen_BlackBorderDraw(POLY_G4* poly, s32 color)
+-    {
+-        s32 i;
+-        s32 color0;
+-        s32 color1;
++    s32 i;
++    s32 color0;
++    s32 color1;
+ 
+-        color0 = color >> 4;
+-        color1 = color >> 5;
++    color0 = color >> 4;
++    color1 = color >> 5;
+ 
+-        if (color == Q12_CLAMPED(1.0f))
+-        {
+-            color1 = Q8_CLAMPED(1.0f);
+-        }
++    if (color == Q12_CLAMPED(1.0f))
++    {
++        color1 = Q8_CLAMPED(1.0f);
++    }
+ 
+-        for (i = 0; i < 2; i++)
+-        {
+-            poly[i * 2].r0 = color0;
+-            poly[i * 2].g0 = color0;
+-            poly[i * 2].b0 = color0;
+-            poly[i * 2].r1 = color0;
+-            poly[i * 2].g1 = color0;
+-            poly[i * 2].b1 = color0;
+-            poly[i * 2].r2 = color1;
+-            poly[i * 2].g2 = color1;
+-            poly[i * 2].b2 = color1;
+-            poly[i * 2].r3 = color1;
+-            poly[i * 2].g3 = color1;
+-            poly[i * 2].b3 = color1;
+-        }
++    for (i = 0; i < 2; i++)
++    {
++        poly[i * 2].r0 = color0;
++        poly[i * 2].g0 = color0;
++        poly[i * 2].b0 = color0;
++        poly[i * 2].r1 = color0;
++        poly[i * 2].g1 = color0;
++        poly[i * 2].b1 = color0;
++        poly[i * 2].r2 = color1;
++        poly[i * 2].g2 = color1;
++        poly[i * 2].b2 = color1;
++        poly[i * 2].r3 = color1;
++        poly[i * 2].g3 = color1;
++        poly[i * 2].b3 = color1;
+     }
++}
+ 
++void Screen_CutsceneCameraStateUpdate(void) // 0x80032904
++{
+     GsOT*    ot;
+     POLY_G4* poly;
+     DR_MODE* drMode;

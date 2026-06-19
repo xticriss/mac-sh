@@ -1,0 +1,21 @@
+# Upstream repos — cloned & patched by build_mac.sh, not redistributed here
+/silent-hill-decomp/
+/pc_port_PsyCross_fork/
+/PsyCross/
+
+# Build output & app bundle (contains game-data symlinks)
+/dist/
+build/
+*.app/
+
+# Game data — never commit copyrighted assets
+*.bin
+*.cue
+gamedata/
+
+# macOS / editor cruft
+.DS_Store
+*.bak
+*.bak[0-9]
+*.magtest
+*.swp

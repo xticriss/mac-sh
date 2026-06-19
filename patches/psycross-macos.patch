@@ -1,0 +1,178 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5fb963b..5b27b0c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -25,5 +25,16 @@ target_link_libraries(psycross_static ${SDL2_LIBRARIES})
+ target_include_directories(psycross_static PRIVATE ${SDL2_INCLUDE_DIRS})
+ 
+ find_package(OPENAL REQUIRED)
+-target_link_libraries(psycross_static OpenAL)
+-target_include_directories(psycross_static PRIVATE ${OpenAL_BINARY_DIR} ${OpenAL_SOURCE_DIR}/include)
+\ No newline at end of file
++# Link the resolved library path. A bare "OpenAL" becomes -lOpenAL, which fails
++# on macOS where brew's openal-soft is keg-only (libopenal, not in the default
++# search path). OPENAL_LIBRARY is the full path from FindOPENAL; fall back to
++# the bare name only if it wasn't set.
++if(OPENAL_LIBRARY)
++    target_link_libraries(psycross_static ${OPENAL_LIBRARY})
++else()
++    target_link_libraries(psycross_static OpenAL)
++endif()
++# OpenAL headers: when OpenAL is built as a subproject the *_BINARY/SOURCE_DIR
++# vars are set; when found as an installed package (e.g. brew openal-soft on
++# macOS) use the FindOPENAL-provided OPENAL_INCLUDE_DIR, which contains AL/.
++target_include_directories(psycross_static PUBLIC ${OpenAL_BINARY_DIR} ${OpenAL_SOURCE_DIR}/include ${OPENAL_INCLUDE_DIR})
+\ No newline at end of file
+diff --git a/include/PsyX/PsyX_render.h b/include/PsyX/PsyX_render.h
+index e8db4fe..cc80f30 100644
+--- a/include/PsyX/PsyX_render.h
++++ b/include/PsyX/PsyX_render.h
+@@ -216,6 +216,7 @@ extern void			GR_SetScissorState(int enable);
+ extern void			GR_SetOffscreenState(const RECT16* offscreenRect, int enable);
+ extern void			GR_SetupClipMode(const RECT16* clipRect, int enable);
+ extern void			GR_SetViewPort(int x, int y, int width, int height);
++extern void			GR_UpdateDrawableSize(void);
+ extern void			GR_SetTexture(TextureID texture, TexFormat texFormat);
+ extern void			GR_SetOverrideTextureSize(int width, int height);
+ extern void			GR_SetWireframe(int enable);
+diff --git a/include/psx/libgpu.h b/include/psx/libgpu.h
+index ca4f37b..a043050 100644
+--- a/include/psx/libgpu.h
++++ b/include/psx/libgpu.h
+@@ -355,14 +355,14 @@ typedef RECT16 RECT32;
+ 
+ #if USE_EXTENDED_PRIM_POINTERS
+ 
+-#if defined(_M_X64) || defined(__amd64__)
++#if defined(_M_X64) || defined(__amd64__) || defined(_WIN64) || defined(__aarch64__) || defined(__arm64__) || (defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8) || defined(__LP64__)
+ 
+ #define DECLARE_P_ADDR \
+ 		uintptr_t addr; \
+ 		uint len : 16; \
+ 		uint pgxp_index : 16;
+ 
+-#define P_LEN		3		// 3 longs
++#define P_LEN		3		// 3 longs (8-byte uintptr_t + 4-byte len/pgxp)
+ 
+ #else
+ 
+@@ -371,9 +371,9 @@ typedef RECT16 RECT32;
+ 		uint len : 16; \
+ 		uint pgxp_index : 16;
+ 
+-#define P_LEN		2		// 2 longs
++#define P_LEN		2		// 2 longs (4-byte uintptr_t + 4-byte len/pgxp)
+ 
+-#endif // _M_X64 || __amd64__
++#endif // 64-bit pointer detection
+ 
+ #define DECLARE_P_ADDR_PTAG DECLARE_P_ADDR
+ 
+diff --git a/src/PsyX_main.cpp b/src/PsyX_main.cpp
+index 5e5b28b..50270fe 100644
+--- a/src/PsyX_main.cpp
++++ b/src/PsyX_main.cpp
+@@ -772,8 +772,10 @@ void PsyX_Sys_DoPollEvent()
+ 				switch (event.window.event)
+ 				{
+ 				case SDL_WINDOWEVENT_RESIZED:
+-					g_windowWidth = event.window.data1;
+-					g_windowHeight = event.window.data2;
++				case SDL_WINDOWEVENT_SIZE_CHANGED:
++					/* data1/data2 are in window POINTS; the GL viewport needs
++					 * DRAWABLE pixels (2x on Retina). Query the real size. */
++					GR_UpdateDrawableSize();
+ 					GR_ResetDevice();
+ 					break;
+ 				case SDL_WINDOWEVENT_CLOSE:
+diff --git a/src/audio/PsyX_SPUAL.cpp b/src/audio/PsyX_SPUAL.cpp
+index c38333f..78f51e0 100644
+--- a/src/audio/PsyX_SPUAL.cpp
++++ b/src/audio/PsyX_SPUAL.cpp
+@@ -346,6 +346,15 @@ void PsyX_SPUAL_Free(u_int addr)
+ 
+ u_int PsyX_SPUAL_SetTransferStartAddr(u_int addr)
+ {
++	// PSX SPU RAM is SPU_REALMEMSIZE (512 KB) and the hardware confines every
++	// transfer to it by masking the address. The game can legitimately pass an
++	// out-of-range value here (e.g. 0xFFFFFFFF = -1 from a failed SdSpuMalloc);
++	// on the 32-bit console that wrapped harmlessly inside SPU RAM, but with
++	// 64-bit host pointers `samplemem + 0xFFFFFFFF` lands ~4 GB out of bounds
++	// and faults. Mask to keep writeptr inside the buffer, matching hardware.
++	// Legitimate addresses (<= 512 KB) are unchanged.
++	addr &= (SPU_REALMEMSIZE - 1);
++
+ 	s_SpuMemory.writeptr = s_SpuMemory.samplemem + addr;
+ 
+ 	if (addr > SPU_MEMSIZE)
+diff --git a/src/gte/half_float.cpp b/src/gte/half_float.cpp
+index c92194e..56847c5 100644
+--- a/src/gte/half_float.cpp
++++ b/src/gte/half_float.cpp
+@@ -55,7 +55,7 @@ short to_half_float(const float x)
+ 
+ float from_half_float(const short x)
+ {
+-	FP16 h = { x };
++	FP16 h = { (unsigned short)x };
+ 
+ 	static const FP32 magic = { 113 << 23 };
+ 	static const uint shifted_exp = 0x7c00 << 13; // exponent mask after shift
+diff --git a/src/psx/libcd.c b/src/psx/libcd.c
+index 76a438c..dfe3db4 100644
+--- a/src/psx/libcd.c
++++ b/src/psx/libcd.c
+@@ -8,7 +8,9 @@
+ #include <string.h>
+ #include <stdlib.h>
+ #include <ctype.h>
+-#include <malloc.h>
++#if !defined(__APPLE__)
++#include <malloc.h>  // not present on macOS/BSD; stdlib.h above provides malloc
++#endif
+ 
+ #ifdef _WIN32
+ #include <direct.h>
+diff --git a/src/render/PsyX_render.cpp b/src/render/PsyX_render.cpp
+index 8c2f0de..65f0b94 100644
+--- a/src/render/PsyX_render.cpp
++++ b/src/render/PsyX_render.cpp
+@@ -473,6 +473,12 @@ int GR_InitialiseRender(char* windowName, int width, int height, int fullscreen)
+ 		eprinterr("Failed to Initialise GL Context!\n");
+ 		return 0;
+ 	}
++
++	/* The GL viewport works in DRAWABLE pixels, which on a HiDPI/Retina display
++	 * are larger than the window size in points (e.g. 2x). Seed g_windowWidth/
++	 * Height from the real drawable size so geometry fills the whole framebuffer
++	 * instead of a corner. Kept in sync on resize via GR_UpdateDrawableSize(). */
++	GR_UpdateDrawableSize();
+ #endif
+ 
+ 	if (!GR_InitialiseGLExt())
+@@ -2296,6 +2302,25 @@ void GR_SetViewPort(int x, int y, int width, int height)
+ #endif
+ }
+ 
++// Refresh g_windowWidth/Height from the real GL drawable size (pixels). On a
++// Retina display the drawable is larger than the window's point size, so the
++// viewport math must use these pixel dimensions to fill the whole framebuffer.
++void GR_UpdateDrawableSize(void)
++{
++#if defined(RENDERER_OGL) || defined(RENDERER_OGLES)
++	if (g_window)
++	{
++		int w = 0, h = 0;
++		SDL_GL_GetDrawableSize(g_window, &w, &h);
++		if (w > 0 && h > 0)
++		{
++			g_windowWidth = w;
++			g_windowHeight = h;
++		}
++	}
++#endif
++}
++
+ void GR_SetWireframe(int enable)
+ {
+ #if defined(RENDERER_OGL)
