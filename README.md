@@ -21,7 +21,12 @@ patches make the same sources build and run natively on macOS.
 - A **legal copy of Silent Hill (USA)** as a `.bin` + `.cue` disc image
   (dump your own disc). No game data is included or distributed here.
 
-## Build
+## Build it yourself
+
+There is **no prebuilt binary**. A compiled app would embed the decompiled game
+code, so — as is standard for decompilation projects — only the macOS patches
+and build script are distributed. You build from source and supply your own disc
+image.
 
 ```sh
 git clone <this-repo> sh1-mac-port
