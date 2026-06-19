@@ -257,13 +257,13 @@ index 06409fa..d519939 100644
          }
          /* Always capture log lines into the overlay ring buffer so the in-game
 diff --git a/pc_port/src/pc_console_cmd.c b/pc_port/src/pc_console_cmd.c
-index b820e67..817ffdc 100644
+index c191e1b..ef38896 100644
 --- a/pc_port/src/pc_console_cmd.c
 +++ b/pc_port/src/pc_console_cmd.c
-@@ -17,6 +17,9 @@
- #include "game.h"
+@@ -18,6 +18,9 @@
  #include "bodyprog/bodyprog.h"
  #include "bodyprog/items.h"
+ #include "bodyprog/savegame.h"
 +#include "bodyprog/item_screens.h"
 +#include "bodyprog/game_boot/game_boot.h"
 +#include "bodyprog/events/player_pos_update.h"
@@ -271,17 +271,16 @@ index b820e67..817ffdc 100644
  #include "sh_log.h"
  #include "map_registry.h"
 diff --git a/pc_port/src/pc_crash.c b/pc_port/src/pc_crash.c
-index 7c25944..39383dd 100644
+index 115f157..e42da94 100644
 --- a/pc_port/src/pc_crash.c
 +++ b/pc_port/src/pc_crash.c
-@@ -8,10 +8,45 @@
+@@ -14,12 +14,47 @@
   * Isolated in its own TU: windows.h defines `byte`, which conflicts with
   * the decomp's typedef in include/decomp/types.h. */
  #include <stdio.h>
--#include <windows.h>
- 
- extern FILE* g_ShDebugLog;
- 
++
++extern FILE* g_ShDebugLog;
++
 +#if !defined(_WIN32)
 +
 +/* POSIX equivalent: on a fatal signal, log the signal + faulting address and
@@ -316,12 +315,16 @@ index 7c25944..39383dd 100644
 +
 +#else
 +
-+#include <windows.h>
-+
- static LONG WINAPI Sh_CrashFilter(EXCEPTION_POINTERS* ep)
+ #include <stdint.h>
+ #include <string.h>
+ #include <windows.h>
+ 
+-extern FILE* g_ShDebugLog;
+-
+ static void Sh_LogFrame(int idx, DWORD64 pc)
  {
-     EXCEPTION_RECORD* rec = ep->ExceptionRecord;
-@@ -44,3 +79,5 @@ void Sh_InstallCrashFilter(void)
+     HMODULE mod = NULL;
+@@ -111,3 +146,5 @@ void Sh_InstallCrashFilter(void)
  {
      SetUnhandledExceptionFilter(Sh_CrashFilter);
  }
@@ -509,7 +512,7 @@ index 12c9653..a0bc488 100644
              {
                  var_v0_5 = field_0[temp_v0_4].bitIdx_0;
 diff --git a/src/bodyprog/events/title.c b/src/bodyprog/events/title.c
-index d1ecade..403d1da 100644
+index f57b1e8..07c3600 100644
 --- a/src/bodyprog/events/title.c
 +++ b/src/bodyprog/events/title.c
 @@ -27,6 +27,8 @@ static void MainMenu_MainTextDraw(void);
@@ -535,10 +538,10 @@ index c928c88..f432323 100644
  {
      s32 i;
 diff --git a/src/bodyprog/gfx/bodyprog_80055028.c b/src/bodyprog/gfx/bodyprog_80055028.c
-index 41e56b1..397101f 100644
+index e8dd03e..be9df40 100644
 --- a/src/bodyprog/gfx/bodyprog_80055028.c
 +++ b/src/bodyprog/gfx/bodyprog_80055028.c
-@@ -90,6 +90,8 @@ static s32 s_pcMeshPolyTotal, s_pcMeshPolyCulled, s_pcMeshNegDet, s_pcMeshReport
+@@ -96,6 +96,8 @@ extern float g_PsxPixelAspect;
  
  extern s_WorldEnvWork g_WorldEnvWork;
  
@@ -548,7 +551,7 @@ index 41e56b1..397101f 100644
  {
      func_80040BAC();
 diff --git a/src/bodyprog/items/item_screens_3.c b/src/bodyprog/items/item_screens_3.c
-index d536bad..cd1b2f0 100644
+index 339bc7c..3f383e7 100644
 --- a/src/bodyprog/items/item_screens_3.c
 +++ b/src/bodyprog/items/item_screens_3.c
 @@ -1200,6 +1200,7 @@ void Gfx_ItemScreens_DrawInit(u32* selectedItemId) // 0x8004F764
@@ -809,7 +812,7 @@ index 8307fcc..ebf1f58 100644
      POLY_G4* poly;
      DR_MODE* drMode;
 diff --git a/src/maps/characters/air_screamer.c b/src/maps/characters/air_screamer.c
-index 367b5fa..553a800 100644
+index f9ee1fe..8c5566a 100644
 --- a/src/maps/characters/air_screamer.c
 +++ b/src/maps/characters/air_screamer.c
 @@ -9,6 +9,8 @@

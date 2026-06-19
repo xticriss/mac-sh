@@ -97,13 +97,22 @@ sidesteps a couple of native-port artifacts:
   original draw-distance feel instead of behaving like a uniform filter.
 - `disable_culling = 0` — original PSX view culling (no stray edge polygons).
 
+### Map overlays
+
+`-DSH_BUILD_MAP_DLLS=ON` builds all 42 map overlays as `.so` and is ported to
+macOS (clang flags, `-undefined dynamic_lookup` to resolve game symbols from the
+host exe at dlopen, `.so` output). Without it only `map0_s00` is fully present.
+The bundle built by `build_mac.sh` includes the overlays.
+
 ## Known issues
 
-- **Cheryl falls through the floor** in the intro cutscene. The fixed-point math
-  is platform-independent (s64 intermediates), so this is **not** a 64-bit issue
-  — likely an upstream work-in-progress glitch present on Windows too.
-- Other maps beyond `map0_s00` rely on stub headers unless built with
-  `-DSH_BUILD_MAP_DLLS=ON` (not covered by the default build).
+- **Map-transition gameplay** is still rough: the SPU/VAB audio crash that
+  blocked leaving `map0_s00` is fixed (transfer size is clamped to SPU RAM
+  size, matching hardware — a bogus VAB size used to overrun the emulated-RAM
+  buffer and SIGBUS on macOS), but some maps then hit a separate `SIGTRAP` in
+  the gameplay update. Under investigation; likely shared with upstream WIP.
+- **Cheryl falls through the floor** in the intro cutscene — platform-independent
+  fixed-point math, so an upstream glitch, not a 64-bit issue.
 
 ## Credits & upstream
 

@@ -36,10 +36,10 @@ index e8db4fe..cc80f30 100644
  extern void			GR_SetOverrideTextureSize(int width, int height);
  extern void			GR_SetWireframe(int enable);
 diff --git a/include/psx/libgpu.h b/include/psx/libgpu.h
-index ca4f37b..a043050 100644
+index 80bf8a2..f267d14 100644
 --- a/include/psx/libgpu.h
 +++ b/include/psx/libgpu.h
-@@ -355,14 +355,14 @@ typedef RECT16 RECT32;
+@@ -384,14 +384,14 @@ typedef RECT16 RECT32;
  
  #if USE_EXTENDED_PRIM_POINTERS
  
@@ -56,7 +56,7 @@ index ca4f37b..a043050 100644
  
  #else
  
-@@ -371,9 +371,9 @@ typedef RECT16 RECT32;
+@@ -400,9 +400,9 @@ typedef RECT16 RECT32;
  		uint len : 16; \
  		uint pgxp_index : 16;
  
@@ -69,10 +69,10 @@ index ca4f37b..a043050 100644
  #define DECLARE_P_ADDR_PTAG DECLARE_P_ADDR
  
 diff --git a/src/PsyX_main.cpp b/src/PsyX_main.cpp
-index 5e5b28b..50270fe 100644
+index 5b7a972..cc6b517 100644
 --- a/src/PsyX_main.cpp
 +++ b/src/PsyX_main.cpp
-@@ -772,8 +772,10 @@ void PsyX_Sys_DoPollEvent()
+@@ -788,8 +788,10 @@ void PsyX_Sys_DoPollEvent()
  				switch (event.window.event)
  				{
  				case SDL_WINDOWEVENT_RESIZED:
@@ -86,7 +86,7 @@ index 5e5b28b..50270fe 100644
  					break;
  				case SDL_WINDOWEVENT_CLOSE:
 diff --git a/src/audio/PsyX_SPUAL.cpp b/src/audio/PsyX_SPUAL.cpp
-index c38333f..78f51e0 100644
+index 9217b8d..133dca7 100644
 --- a/src/audio/PsyX_SPUAL.cpp
 +++ b/src/audio/PsyX_SPUAL.cpp
 @@ -346,6 +346,15 @@ void PsyX_SPUAL_Free(u_int addr)
@@ -105,6 +105,22 @@ index c38333f..78f51e0 100644
  	s_SpuMemory.writeptr = s_SpuMemory.samplemem + addr;
  
  	if (addr > SPU_MEMSIZE)
+@@ -359,8 +368,13 @@ u_int PsyX_SPUAL_SetTransferStartAddr(u_int addr)
+ 
+ u_int PsyX_SPUAL_Write(u_char* addr, u_int size)
+ {
+-	//if (0x7EFF0 < size)
+-	//	size = 0x7EFF0;
++	/* Clamp the transfer to SPU RAM size. A bogus/oversized size (seen loading
++	 * some non-map0_s00 VABs) makes the memcpy below read past the end of the
++	 * emulated PSX RAM buffer `addr` points into — harmless on Windows' memory
++	 * layout but a hard SIGBUS on macOS. The PSX SPU has only 512 KB, so a
++	 * single transfer can never legitimately exceed this. */
++	if (0x7EFF0 < size)
++		size = 0x7EFF0;
+ 
+ 	volatile int wptr_ofs = s_SpuMemory.writeptr - s_SpuMemory.samplemem;
+ 
 diff --git a/src/gte/half_float.cpp b/src/gte/half_float.cpp
 index c92194e..56847c5 100644
 --- a/src/gte/half_float.cpp
@@ -192,10 +208,10 @@ index 76a438c..dfe3db4 100644
  #ifdef _WIN32
  #include <direct.h>
 diff --git a/src/render/PsyX_render.cpp b/src/render/PsyX_render.cpp
-index 8c2f0de..65f0b94 100644
+index eba0a96..2fd2799 100644
 --- a/src/render/PsyX_render.cpp
 +++ b/src/render/PsyX_render.cpp
-@@ -473,6 +473,12 @@ int GR_InitialiseRender(char* windowName, int width, int height, int fullscreen)
+@@ -474,6 +474,12 @@ int GR_InitialiseRender(char* windowName, int width, int height, int fullscreen)
  		eprinterr("Failed to Initialise GL Context!\n");
  		return 0;
  	}
@@ -208,7 +224,7 @@ index 8c2f0de..65f0b94 100644
  #endif
  
  	if (!GR_InitialiseGLExt())
-@@ -2296,6 +2302,25 @@ void GR_SetViewPort(int x, int y, int width, int height)
+@@ -2351,6 +2357,25 @@ void GR_SetViewPort(int x, int y, int width, int height)
  #endif
  }
  

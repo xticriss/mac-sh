@@ -14,9 +14,9 @@ GAMEDATA_SRC="${1:-${SH_GAMEDATA:-}}"
 
 # Pinned upstream commits the patches in patches/ were generated against.
 DECOMP_URL="https://github.com/SlickAmogus/silent-hill-decomp.git"
-DECOMP_COMMIT="76ec528"
+DECOMP_COMMIT="65dcd95"
 PSYCROSS_URL="https://github.com/SlickAmogus/PsyCross.git"
-PSYCROSS_COMMIT="8f52706"
+PSYCROSS_COMMIT="e9abb73"
 
 DECOMP="$ROOT/silent-hill-decomp"
 PSYCROSS="$ROOT/pc_port_PsyCross_fork"
