@@ -72,6 +72,116 @@ index a8c6aac..3440f33 100644
  
  # Pillarbox 2D screens (menus, save/load, the Harry-running load screen) with
  # 4:3 black bars instead of stretching the 4:3 art to fill a widescreen window.
+diff --git a/pc_port/maps/CMakeLists.txt b/pc_port/maps/CMakeLists.txt
+index 0ed483b..e8f8ead 100644
+--- a/pc_port/maps/CMakeLists.txt
++++ b/pc_port/maps/CMakeLists.txt
+@@ -18,8 +18,8 @@ set(MAP_INCLUDE_DIRS
+     "${CMAKE_SOURCE_DIR}/src"
+     "${DECOMP_DIR}/include"
+     "${DECOMP_DIR}/include/decomp"
+-    "${CMAKE_SOURCE_DIR}/PsyCross/include/psx"
+-    "${CMAKE_SOURCE_DIR}/PsyCross/include"
++    "${PSYCROSS_DIR}/include/psx"
++    "${PSYCROSS_DIR}/include"
+ )
+ 
+ # Common compile definitions for all map DLLs
+@@ -75,10 +75,35 @@ function(add_map_overlay MAP_NAME MAP_DEFINE)
+         -include "${CMAKE_SOURCE_DIR}/include/map_dll_fixups.h"
+     )
+ 
+-    # Link against the main executable's import library.
+-    # Map DLL functions call back into game code (g_SysWork, etc.),
+-    # so they need the exe's exported symbols to resolve at load time.
+-    target_link_libraries(${MAP_NAME} PRIVATE SilentHillPC psycross_static)
++    # Same clang/GCC tolerance the main exe uses — the decomp's map sources have
++    # K&R-era implicit declarations, int<->pointer casts and incompatible
++    # function-pointer initializers that GCC/MinGW warns on but clang errors on.
++    if(NOT MSVC)
++        target_compile_options(${MAP_NAME} PRIVATE
++            -Wno-implicit-function-declaration
++            -Wno-implicit-int
++            -Wno-int-conversion
++            -Wno-return-type
++            -Wno-return-mismatch
++            -Wno-incompatible-function-pointer-types
++            -Wno-incompatible-pointer-types
++            -Wno-int-to-pointer-cast
++            -Wno-pointer-to-int-cast
++        )
++    endif()
++
++    # Map DLL functions call back into game code (g_SysWork, PsyCross, etc.).
++    if(APPLE)
++        # On macOS you can't link against the executable. Defer every undefined
++        # symbol to dlopen-time resolution from the host process, which exports
++        # its symbols (ENABLE_EXPORTS on the exe). A .dylib already exports all
++        # non-hidden symbols, so g_MapOverlayHeader_<name> is visible to dlsym.
++        target_link_options(${MAP_NAME} PRIVATE "LINKER:-undefined,dynamic_lookup")
++    else()
++        # Link against the main executable's import library so the map's calls
++        # into game code resolve at load time.
++        target_link_libraries(${MAP_NAME} PRIVATE SilentHillPC psycross_static)
++    endif()
+ 
+     # Map DLLs pull PsyCross symbols from BOTH the static psycross_static
+     # archive AND the exe's import lib (which re-exports PsyCross via the
+@@ -89,32 +114,34 @@ function(add_map_overlay MAP_NAME MAP_DEFINE)
+     # comes first — both are byte-identical since they came from the same
+     # static archive originally. Long-term cleanup: drop psycross_static
+     # from this link and rely solely on the exe's import lib. */
+-    target_link_options(${MAP_NAME} PRIVATE
+-        "LINKER:--allow-multiple-definition"
+-        # WINDOWS_EXPORT_ALL_SYMBOLS (set below) is *supposed* to emit a
+-        # generated .def listing every global, but on this CMake/MinGW
+-        # combo it silently does nothing for the map DLLs — the resulting
+-        # build.ninja link rule has neither `--export-all-symbols` nor a
+-        # generated def file, and DllLoader_GetSymbol fails with
+-        # "GetProcAddress error 127" looking up g_MapOverlayHeader_<name>
+-        # at runtime. Falling back to the global ld flag bypasses CMake's
+-        # auto-export machinery and exports every TU-global in the DLL.
+-        # Same flag the main exe uses; identical behavior to the old
+-        # working state. */
+-        "LINKER:--export-all-symbols"
+-    )
++    if(MINGW)
++        target_link_options(${MAP_NAME} PRIVATE
++            "LINKER:--allow-multiple-definition"
++            # WINDOWS_EXPORT_ALL_SYMBOLS (set below) is *supposed* to emit a
++            # generated .def listing every global, but on this CMake/MinGW
++            # combo it silently does nothing for the map DLLs — the resulting
++            # build.ninja link rule has neither `--export-all-symbols` nor a
++            # generated def file, and DllLoader_GetSymbol fails with
++            # "GetProcAddress error 127" looking up g_MapOverlayHeader_<name>
++            # at runtime. Falling back to the global ld flag bypasses CMake's
++            # auto-export machinery and exports every TU-global in the DLL.
++            "LINKER:--export-all-symbols"
++        )
++    endif()
+ 
+-    # Export the g_MapOverlayHeader_<name> symbol from the DLL.
+-    # WINDOWS_EXPORT_ALL_SYMBOLS would auto-generate a .def file on
+-    # MinGW/MSVC in theory; in practice we use --export-all-symbols
+-    # above (see comment) since the auto-def path silently no-ops here.
++    # Output as maps/<mapname>.<ext>, no "lib" prefix. The overlay loader looks
++    # for ".so" on non-Windows (incl. macOS), so force that suffix on Apple
++    # rather than the default ".dylib".
+     set_target_properties(${MAP_NAME} PROPERTIES
+-        PREFIX ""                        # No "lib" prefix
+-        OUTPUT_NAME "${MAP_NAME}"        # maps/map0_s01.dll
++        PREFIX ""
++        OUTPUT_NAME "${MAP_NAME}"
+         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/maps"
+         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/maps"
+         WINDOWS_EXPORT_ALL_SYMBOLS ON
+     )
++    if(APPLE)
++        set_target_properties(${MAP_NAME} PROPERTIES SUFFIX ".so")
++    endif()
+ 
+     message(STATUS "Map ${MAP_NAME}: DLL target created")
+ endfunction()
 diff --git a/pc_port/src/main_pc.c b/pc_port/src/main_pc.c
 index 06409fa..d519939 100644
 --- a/pc_port/src/main_pc.c
@@ -698,3 +808,60 @@ index 8307fcc..ebf1f58 100644
      GsOT*    ot;
      POLY_G4* poly;
      DR_MODE* drMode;
+diff --git a/src/maps/characters/air_screamer.c b/src/maps/characters/air_screamer.c
+index 367b5fa..553a800 100644
+--- a/src/maps/characters/air_screamer.c
++++ b/src/maps/characters/air_screamer.c
+@@ -9,6 +9,8 @@
+ #include "maps/shared.h"
+ #include "maps/characters/air_screamer.h"
+ bool Ai_AirScreamer_Control(s_SubCharacter* airScreamer);bool Ai_AirScreamer_Init(s_SubCharacter* airScreamer);
++void Ai_AirScreamer_GroundWarp(s_SubCharacter* airScreamer);
++void Ai_AirScreamer_Control_0(s_SubCharacter* airScreamer);
+ 
+ // NOTES:
+ // - M0S01 includes some extra functions missing from other maps, but also removes the body of most `Ai_AirScreamer_Control_X` functions.
+diff --git a/src/maps/characters/cybil.c b/src/maps/characters/cybil.c
+index 2ccc316..8b9c1c8 100644
+--- a/src/maps/characters/cybil.c
++++ b/src/maps/characters/cybil.c
+@@ -23,6 +23,11 @@
+  * MAP6_S01: 0x800CE4FC
+  * MAP7_S03: 0x800D1098
+  */
++void Ai_Cybil_AnimUpdate(s_SubCharacter* chara, s_AnmHeader* animHdr, GsCOORDINATE2* coords);
++void Ai_Cybil_MovementUpdate(s_SubCharacter* chara, GsCOORDINATE2* coords);
++void Ai_Cybil_AnimStateUpdate(s_SubCharacter* chara, GsCOORDINATE2* coords);
++void Ai_Cybil_Init(s_SubCharacter* chara);
++
+ void Cybil_Update(s_SubCharacter* chara, s_AnmHeader* anmHdr, GsCOORDINATE2* coords)
+ {
+ #ifdef SH_PC_PORT
+diff --git a/src/maps/characters/larval_stalker.c b/src/maps/characters/larval_stalker.c
+index 1ee187e..95291b4 100644
+--- a/src/maps/characters/larval_stalker.c
++++ b/src/maps/characters/larval_stalker.c
+@@ -9,6 +9,10 @@
+ 
+ #define larvalStalkerProps larvalStalker->properties.larvalStalker
+ 
++void Ai_LarvalStalker_ControlUpdate(s_SubCharacter* larvalStalker);
++void Ai_LarvalStalker_Init(s_SubCharacter* larvalStalker);
++void sharedFunc_800D1DBC_1_s00(s_SubCharacter* larvalStalker);
++
+ void LarvalStalker_Update(s_SubCharacter* larvalStalker, s_AnmHeader* anmHdr, GsCOORDINATE2* coords)
+ {
+     s8* mapOverlayPtr;
+diff --git a/src/maps/map5_s01/unk_draw_800CD20C.c b/src/maps/map5_s01/unk_draw_800CD20C.c
+index 51b78be..cb03432 100644
+--- a/src/maps/map5_s01/unk_draw_800CD20C.c
++++ b/src/maps/map5_s01/unk_draw_800CD20C.c
+@@ -4,6 +4,8 @@
+ #include "bodyprog/sound/sound_system.h"
+ #include "maps/map5/map5_s01.h"
+ 
++void func_800CDA8C(void);
++
+ s16 func_800CD20C(void) // 0x800CD20C
+ {
+     s32      i;
