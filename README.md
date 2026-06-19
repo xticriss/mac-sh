@@ -29,8 +29,8 @@ and build script are distributed. You build from source and supply your own disc
 image.
 
 ```sh
-git clone <this-repo> sh1-mac-port
-cd sh1-mac-port
+git clone https://github.com/xticriss/mac-sh.git
+cd mac-sh
 ./build_mac.sh "/path/to/Silent Hill (USA)"   # dir containing the .bin and .cue
 ```
 
