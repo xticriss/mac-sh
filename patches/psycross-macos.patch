@@ -118,6 +118,64 @@ index c92194e..56847c5 100644
  
  	static const FP32 magic = { 113 << 23 };
  	static const uint shifted_exp = 0x7c00 << 13; // exponent mask after shift
+diff --git a/src/pad/PsyX_pad.cpp b/src/pad/PsyX_pad.cpp
+index a90ce82..87cfda1 100644
+--- a/src/pad/PsyX_pad.cpp
++++ b/src/pad/PsyX_pad.cpp
+@@ -129,6 +129,7 @@ void PsyX_Pad_CloseController(int slot)
+ 	SDL_GameControllerClose(controller->gc);
+ 
+ 	controller->gc = NULL;
++	controller->deviceId = -1;	// free the slot so the device can be re-added later
+ }
+ 
+ // Called from LIBPAD
+@@ -164,18 +165,19 @@ void PsyX_Pad_Event_ControllerAdded(Sint32 deviceId)
+ 	int i;
+ 	PsyXController* controller;
+ 
+-	// reinitialize haptics (why we still here?)
+-	SDL_QuitSubSystem(SDL_INIT_HAPTIC);			// FIXME: this will crash if you already have haptics
+-	SDL_InitSubSystem(SDL_INIT_HAPTIC);
++	// Haptics are initialised once at pad init (SDL_INIT_HAPTIC). The old
++	// quit+reinit here crashed on hotplug when haptics were already open
++	// (see the original FIXME), which is the main reason plugging in a pad
++	// mid-game broke input. Removed.
+ 
+ 	PsyX_Pad_Debug_ListControllers();
+ 
+-	// find mapping and open
++	// Open into the first slot that has no controller currently bound.
+ 	for (i = 0; i < MAX_CONTROLLERS; i++)
+ 	{
+ 		controller = &g_controllers[i];
+ 
+-		if (controller->deviceId == -1 || controller->deviceId == deviceId)
++		if (controller->gc == NULL)
+ 		{
+ 			PsyX_Pad_OpenController(deviceId, i);
+ 			break;
+@@ -191,12 +193,18 @@ void PsyX_Pad_Event_ControllerRemoved(Sint32 deviceId)
+ 
+ 	PsyX_Pad_Debug_ListControllers();
+ 
+-	// find mapping and close
++	// CONTROLLERDEVICEREMOVED reports the joystick INSTANCE id, which lives in a
++	// different namespace than the device index used when opening. Match it
++	// against each open controller's real instance id instead of the stored
++	// deviceId (which may hold an index or a config slot mapping) so an
++	// unplugged pad is always found and closed — otherwise it stays bound and
++	// input breaks.
+ 	for (int i = 0; i < MAX_CONTROLLERS; i++)
+ 	{
+ 		controller = &g_controllers[i];
+ 
+-		if (controller->deviceId == deviceId)
++		if (controller->gc &&
++		    SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(controller->gc)) == deviceId)
+ 		{
+ 			PsyX_Pad_CloseController(i);
+ 		}
 diff --git a/src/psx/libcd.c b/src/psx/libcd.c
 index 76a438c..dfe3db4 100644
 --- a/src/psx/libcd.c

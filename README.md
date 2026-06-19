@@ -79,14 +79,26 @@ break the build and runtime: it's **LP64** (vs Windows LLP64) and uses **clang**
 - **Retina/HiDPI viewport:** the GL viewport now uses `SDL_GL_GetDrawableSize`
   (pixels) instead of window points, so content fills the whole framebuffer
   instead of a corner.
+- **Controller hotplug:** plugging a gamepad in mid-game no longer breaks input.
+  Removed a haptic quit/reinit that crashed on hotplug; match `DEVICEREMOVED` by
+  the joystick instance id (not the device index) so unplug is detected; free
+  the slot on close so the pad can be re-added.
 
-Default config ships **pillarbox** (4:3, PSX-faithful) rendering.
+### PSX-faithful defaults
+
+`config.cfg` ships defaults that match the original presentation, which also
+sidesteps a couple of native-port artifacts:
+
+- `widescreen_mode = 0` — **pillarbox** (4:3 with black bars). Hor+ widescreen
+  on this port reveals the 4:3 frustum clip boundary; set `= 1` to experiment.
+- `fps_cap = 30` — PSX frame rate, so frame-coupled animations don't stutter
+  (uncapped/60+ can desync them). Raise it for smoother but less accurate motion.
+- `preload_chunks = 0` — stream geometry like the PSX, so fog keeps its
+  original draw-distance feel instead of behaving like a uniform filter.
+- `disable_culling = 0` — original PSX view culling (no stray edge polygons).
 
 ## Known issues
 
-- **Widescreen (Hor+)** is not clean on this port: it either shows clipped
-  geometry at the edges or empty fog beyond the 4:3 frustum. Pillarbox is the
-  recommended mode. Set `widescreen_mode = 1` in `config.cfg` to experiment.
 - **Cheryl falls through the floor** in the intro cutscene. The fixed-point math
   is platform-independent (s64 intermediates), so this is **not** a 64-bit issue
   — likely an upstream work-in-progress glitch present on Windows too.
